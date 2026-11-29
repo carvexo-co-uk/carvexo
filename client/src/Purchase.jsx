@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate, useNavigationType } from 'react-router-dom';
 import { Check, CircleAlert, FileText, LockKeyhole, Mail } from 'lucide-react';
-import { formatPrice, packages, registrationFrom } from '../../shared/catalog.js';
+import { formatPrice, packages, paymentLabels, registrationFrom } from '../../shared/catalog.js';
 import { beginOnlinePayment, choosePackage, createPending, currentOrder, newAttempt, paymentReturn, readSession, saveSession, staticDemo } from './api.js';
 import { useSite } from './main.jsx';
 
@@ -121,7 +121,8 @@ function CheckoutForm({ mode, amount }) {
   const navigate = useNavigate();
   const [email, setEmail] = useState('');
   const demo = mode === 'demo';
-  const provider = mode.startsWith('paypal') ? 'PayPal' : 'Stripe';
+  const bank = mode === 'bank-live';
+  const provider = paymentLabels[mode.split('-')[0]];
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const submitting = useRef(false);
@@ -132,8 +133,8 @@ function CheckoutForm({ mode, amount }) {
     setBusy(true);
     setError('');
     try {
-      await createPending(email.trim(), amount);
-      if (demo) return navigate('/confirmation', { replace: true });
+      const order = await createPending(email.trim(), amount);
+      if (['demo', 'bank-live'].includes(order.mode)) return navigate('/confirmation', { replace: true });
       const payment = await beginOnlinePayment();
       if (payment.url) {
         saveSession({ returningFromPayment: true });
@@ -153,10 +154,13 @@ function CheckoutForm({ mode, amount }) {
         <p>{demo ? 'Your order is recorded with payment pending. No payment is collected and no report is dispatched.'
           : 'Use a sandbox payment account or test card.'}</p></div>
     </div>}
+    {bank && <p>Pay by bank transfer. Transfer details and your order reference appear after placing the order.</p>}
     <EmailField email={email} disabled={busy} onChange={(event) => setEmail(event.target.value)} />
     {error && <p className="field-error form-error" role="alert">{error}</p>}
     <RestartCheckout />
-    <button className="button checkout-pay" disabled={busy}>{busy ? 'Processing…' : demo ? 'Place order' : 'Proceed to payment'}</button>
+    <button className="button checkout-pay" disabled={busy}>
+      {busy ? 'Processing…' : bank ? 'Get bank transfer details' : demo ? 'Place order' : 'Proceed to payment'}
+    </button>
     <PaymentTerms demo={demo} />
   </form>;
 }
@@ -197,6 +201,21 @@ export function Checkout() {
   </main>;
 }
 
+function BankTransferDetails({ order }) {
+  const { beneficiary, bankName, accountNumber, swiftBic, instructions } = order.bankTransfer;
+  return <section aria-labelledby="bank-transfer-heading">
+    <h2 id="bank-transfer-heading">Bank transfer details</h2>
+    <dl className="confirmation-details">
+      <div><dt>Beneficiary</dt><dd>{beneficiary}</dd></div>
+      <div><dt>Bank</dt><dd>{bankName}</dd></div>
+      <div><dt>Account number</dt><dd className="mono">{accountNumber}</dd></div>
+      <div><dt>SWIFT/BIC</dt><dd className="mono">{swiftBic}</dd></div>
+      <div><dt>Payment reference</dt><dd className="mono">{order.ref}</dd></div>
+    </dl>
+    {instructions && <p className="bank-transfer-instructions">{instructions}</p>}
+  </section>;
+}
+
 export function Confirmation() {
   const [order, setOrder] = useState(null);
   const [state, setState] = useState('checking');
@@ -225,6 +244,7 @@ export function Confirmation() {
           return setState('paid');
         }
         if (['failed', 'cancelled'].includes(item.status)) return setState(item.status);
+        if (item.mode === 'bank-live' && item.status === 'pending') return setState('bank-pending');
         if (++attempts >= 30) return setState('waiting');
       } catch {
         if (cancelled) return;
@@ -239,6 +259,7 @@ export function Confirmation() {
   const text = {
     checking: ['Checking payment status…', 'Waiting for confirmation from the payment service.'],
     waiting: ['Payment is still processing.', 'Check again before placing another order.'],
+    'bank-pending': ['Awaiting bank transfer.', 'Send the order total using the transfer details below. We’ll email you after we confirm receipt.'],
     failed: ['Payment didn’t go through.', 'You can return to checkout and try another card.'],
     error: ['Payment status is unavailable.', 'Check again before placing another order.'],
     missing: ['No order found in this session.', 'Use the confirmation email to find your order reference, or contact support.'],
@@ -265,8 +286,9 @@ export function Confirmation() {
         <div><dt>Email</dt><dd>{order.emailHint}</dd></div>
         <div><dt>Payment status</dt><dd>{order.status[0].toUpperCase() + order.status.slice(1)}</dd></div>
       </dl>}
+      {state === 'bank-pending' && order.bankTransfer && <BankTransferDetails order={order} />}
       <div className="support-actions">
-        {['waiting', 'error'].includes(state) && <button className="button" onClick={() => {
+        {['waiting', 'error', 'bank-pending'].includes(state) && <button className="button" onClick={() => {
           setState('checking');
           setCheck(check + 1);
         }}>Check status</button>}

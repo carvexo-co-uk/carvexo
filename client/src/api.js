@@ -96,7 +96,8 @@ export async function createPending(email, expectedAmount) {
       email, attemptId: session.attemptId, expectedAmount,
     }, session.accessToken));
   }
-  return saveSession({ ref: order.ref });
+  saveSession({ ref: order.ref });
+  return order;
 }
 
 export async function beginOnlinePayment() {

@@ -21,9 +21,9 @@ function buyer(registration = 'ab12  cde', packageKey = 'full') {
   };
 }
 
-async function harness(context, env = {}, stripe, paypal) {
+async function harness(context, env = {}, stripe, paypal, configure = config => config) {
   const directory = await mkdtemp(join(tmpdir(), 'carvexo-checkout-'));
-  const config = loadConfig({ CARVEXO_DATA_DIR: directory, ...env });
+  const config = configure(loadConfig({ CARVEXO_DATA_DIR: directory, ...env }));
   const store = await openOrders(config);
   const server = makeApp({ config, store, stripe, paypal }).listen(0, '127.0.0.1');
   await once(server, 'listening');
@@ -162,13 +162,13 @@ test('live payment refuses to start without approved launch data', () => {
   }), /Live checkout requires/);
 });
 
-async function owner(context, env, stripe, paypal) {
+async function owner(context, env, stripe, paypal, configure) {
   const password = 'carvexo testing fixture';
   const email = 'owner@example.test';
   const { request, ...rest } = await harness(context, {
     CARVEXO_ADMIN_EMAIL: email, CARVEXO_ADMIN_PASSWORD_HASH: await hashPassword(password),
     CARVEXO_ADMIN_SESSION_SECRET: randomBytes(32).toString('hex'), ...env,
-  }, stripe, paypal);
+  }, stripe, paypal, configure);
   assert.equal((await request('/admin/settings')).status, 401);
   assert.equal((await request('/admin/login', { method: 'POST', input: { email, password } })).status, 403);
   const session = await request('/admin/login', { method: 'POST', input: { email, password }, admin: true });
@@ -176,6 +176,63 @@ async function owner(context, env, stripe, paypal) {
   const admin = (path, options) => request('/admin' + path, { ...options, admin: true, cookie: session.cookie });
   return { request, admin, ...rest };
 }
+
+test('bank transfer shows saved instructions and an admin can confirm payment once', async context => {
+  const bank = {
+    CARVEXO_BANK_BENEFICIARY: 'Fixture Beneficiary',
+    CARVEXO_BANK_NAME: 'Fixture Bank',
+    CARVEXO_BANK_ACCOUNT_NUMBER: '0012345678',
+    CARVEXO_BANK_SWIFT_BIC: 'testmykl',
+  };
+  assert.equal(gatewayState(loadConfig(bank)).bank.ready, false);
+  const { admin, request, store, config, directory } = await owner(context, {
+    ...bank, CARVEXO_PRODUCTION_APPROVED: 'true', CARVEXO_PUBLIC_ORIGIN: 'https://carvexo.example.test',
+    MONGODB_URI: 'mongodb://unused/carvexo', CARVEXO_MAIL_MODE: 'resend',
+    RESEND_API_KEY: 'fixture', CARVEXO_MAIL_FROM: 'owner@example.test',
+  }, undefined, undefined, loaded => ({ ...loaded, mongoUri: '', emailMode: 'capture' }));
+
+  const demo = (await request('/orders', { method: 'POST', ...buyer() })).order;
+  const { settings, gateways } = await admin('/settings');
+  assert.equal(gateways.bank.ready, true);
+  settings.payment.provider = 'bank';
+  const enabled = await admin('/settings', { method: 'PUT', input: settings });
+  assert.equal(enabled.status, 200);
+  const catalog = await request('/catalog');
+  assert.equal(catalog.mode, 'bank-live');
+  assert.equal(JSON.stringify(catalog).includes(bank.CARVEXO_BANK_ACCOUNT_NUMBER), false);
+
+  const customer = buyer('AB12 CDE', 'basic');
+  const { order } = await request('/orders', { method: 'POST', ...customer });
+  const orderPath = '/orders/' + order.ref;
+  assert.equal(order.status, 'pending');
+  assert.equal(order.amount, 2000);
+  assert.equal(order.bankTransfer.swiftBic, 'TESTMYKL');
+  assert.equal((await request(orderPath, { credentials: buyer().credentials })).status, 404);
+  assert.equal((await request(orderPath + '/payment', { method: 'POST', credentials: customer.credentials })).status, 409);
+  assert.equal((await request('/admin' + orderPath + '/confirm-bank-payment', { method: 'POST', admin: true })).status, 401);
+  assert.equal((await admin('/orders/' + demo.ref + '/confirm-bank-payment', { method: 'POST' })).status, 409);
+
+  config.bankTransfer.accountNumber = '0098765432';
+  enabled.settings.payment.provider = '';
+  assert.equal((await admin('/settings', { method: 'PUT', input: enabled.settings })).status, 200);
+  const pending = await request(orderPath, { credentials: customer.credentials });
+  assert.equal(pending.order.bankTransfer.accountNumber, bank.CARVEXO_BANK_ACCOUNT_NUMBER);
+  const confirmations = await Promise.all(Array.from({ length: 2 }, () =>
+    admin(orderPath + '/confirm-bank-payment', { method: 'POST' })));
+  assert.deepEqual(confirmations.map(result => [result.status, result.order.status]), [[200, 'paid'], [200, 'paid']]);
+  const saved = await store.get(order.ref);
+  assert.equal(saved.fulfilment, 'awaiting_report');
+  assert.deepEqual(saved.notifications.map(notice => [notice.key, notice.attempts]), [
+    ['pending-owner', 1], ['paid-owner', 1], ['paid-customer', 1],
+  ]);
+  const ownerEmail = JSON.parse(await readFile(join(directory, 'mail', order.ref + '-paid-owner.json')));
+  assert.match(ownerEmail.text, /Payment method: Bank transfer/);
+  assert.match(ownerEmail.text, new RegExp('Payment reference: ' + order.ref));
+  const paid = await request(orderPath, { credentials: customer.credentials });
+  assert.equal(paid.order.status, 'paid');
+  assert.equal(paid.order.bankTransfer, undefined);
+  assert.equal((await admin(orderPath + '/sent', { method: 'POST' })).order.fulfilment, 'sent');
+});
 
 test('admin edits publish, order snapshots survive edits, and parallel saves detect conflicts', async context => {
   const { request, store, admin } = await owner(context);

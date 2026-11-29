@@ -106,6 +106,7 @@ async function mongodbOrders(uri) {
     packageKey: String, packageTitle: String, packageFeatures: [String], amount: Number, currency: String, emailSettings: mongoose.Schema.Types.Mixed,
     status: String, fulfilment: String, sentAt: Number, paidAt: Number, createdAt: Number,
     updatedAt: Number, paymentIntentId: String, paymentMode: String, paymentVersion: Number,
+    bankTransfer: mongoose.Schema.Types.Mixed,
     gatewayOrderId: String, gatewayUrl: String, gatewayCapturedId: String, notifications: [notice],
   }, { versionKey: false });
   schema.index({ 'notifications.state': 1, 'notifications.nextAt': 1 });

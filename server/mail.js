@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { mkdir, rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { formatPrice } from '../shared/catalog.js';
+import { formatPrice, paymentLabels } from '../shared/catalog.js';
 import { updateOrder } from './store.js';
 
 const escapeHtml = (value) => String(value).replace(/[&<>"']/g, (character) => (
@@ -21,18 +21,18 @@ export function messageFor(order, key, config) {
     : paid && sandbox ? 'The sandbox provider confirmed this test payment. No report will be dispatched.'
       : lead ? 'A customer submitted a CARVEXO checkout. Payment is awaiting confirmation.'
       : isCustomer ? 'Thank you for ordering from CARVEXO. Our team will email your vehicle history report to the address you provided.'
-        : 'The payment provider confirmed this order. Prepare the report and email it to the customer address below.';
+        : 'Payment has been confirmed. Prepare the report and email it to the customer address below.';
   const details = order.emailSettings ?? {
     ownerEmail: config.ownerEmail || 'carvexo.co.uk@gmail.com', replyTo: 'carvexo.co.uk@gmail.com',
   };
   const rows = [
     ['Order reference', order.ref], ['Vehicle registration', order.registration],
     ['Report package', order.packageTitle], [paid ? 'Amount paid' : 'Order total', formatPrice(order.amount) + ' GBP'],
-    ['Payment method', order.paymentMode === 'demo' ? 'Cash on Delivery (demo)' : order.paymentMode.startsWith('paypal') ? 'PayPal' : 'Stripe'],
+    ['Payment method', order.paymentMode === 'demo' ? 'Cash on Delivery (demo)' : paymentLabels[order.paymentMode.split('-')[0]]],
     ['Payment status', paid ? (sandbox ? 'Paid (sandbox)' : 'Paid') : 'Pending'],
     ...(!isCustomer ? [['Customer email', order.email]] : []),
     ...(isCustomer && order.packageFeatures?.length ? [['Included checks', order.packageFeatures.join(', ')]] : []),
-    ...(!isCustomer && paid ? [['Payment reference', order.gatewayCapturedId || order.paymentIntentId]] : []),
+    ...(!isCustomer && paid ? [['Payment reference', order.gatewayCapturedId || order.paymentIntentId || order.ref]] : []),
     ...(isCustomer && paid && details.turnaround ? [['Expected delivery', details.turnaround]] : []),
   ];
   const support = isCustomer && details.replyTo ? 'For help, reply to this email or contact ' + details.replyTo + '.' : '';

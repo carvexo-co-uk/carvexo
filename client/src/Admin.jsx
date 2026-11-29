@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { formatPrice } from '../../shared/catalog.js';
+import { formatPrice, paymentLabels } from '../../shared/catalog.js';
 import { pageNames } from '../../shared/site-content.js';
 import { request, staticDemo } from './api.js';
 import { useSite } from './main.jsx';
@@ -148,21 +148,23 @@ function PaymentFields({ settings, gateways, mailMode, change }) {
       <legend>Checkout methods</legend>
       <label className="admin-checkbox"><input type="checkbox" checked={settings.payment.demoEnabled}
         onChange={event => change(['payment', 'demoEnabled'], event.target.checked)} /> Enable Cash on Delivery demo when online checkout is off</label>
-      <label className="admin-field"><span>Online payment provider</span>
+      <label className="admin-field"><span>Payment method</span>
         <select value={settings.payment.provider} onChange={event => change(['payment', 'provider'], event.target.value)}>
           <option value="">Online payments off</option>
-          <option value="stripe" disabled={!gateways.stripe.ready}>Stripe</option>
-          <option value="paypal" disabled={!gateways.paypal.ready}>PayPal</option>
+          {Object.entries(gateways).map(([provider, state]) => <option key={provider} value={provider}
+            disabled={!state.ready}>{paymentLabels[provider]}</option>)}
         </select>
       </label>
       <p>Email transport: {mailMode === 'capture' ? 'Demo capture' : 'Resend'}</p>
     </fieldset>
     <div className="admin-grid">{Object.entries(gateways).map(([provider, state]) => <fieldset className="admin-section" key={provider}>
-      <legend>{provider === 'stripe' ? 'Stripe' : 'PayPal'}</legend>
-      <p>{state.ready ? (state.live ? 'Live credentials configured' : 'Sandbox credentials configured')
-        : state.configured ? 'Awaiting live activation configuration' : 'Server credentials required'}</p>
-      <button type="button" className="button button-outline" disabled={!state.ready || checks[provider]?.busy}
-        onClick={() => check(provider)}>{checks[provider]?.busy ? 'Checking…' : 'Check connection'}</button>
+      <legend>{paymentLabels[provider]}</legend>
+      <p>{state.ready ? (provider === 'bank' ? 'Receiving account configured · manual confirmation'
+        : state.live ? 'Live credentials configured' : 'Sandbox credentials configured')
+        : state.configured ? 'Awaiting live activation configuration'
+          : provider === 'bank' ? 'Receiving bank details required' : 'Server credentials required'}</p>
+      {provider !== 'bank' && <button type="button" className="button button-outline" disabled={!state.ready || checks[provider]?.busy}
+        onClick={() => check(provider)}>{checks[provider]?.busy ? 'Checking…' : 'Check connection'}</button>}
       {checks[provider]?.text && <p role="status">{checks[provider].text}</p>}
     </fieldset>)}</div>
   </>;
@@ -221,6 +223,7 @@ function Orders({ onUnauthorized }) {
       <dl className="admin-order-details">
         <div><dt>Customer</dt><dd>{order.email}</dd></div>
         <div><dt>Package</dt><dd>{order.packageTitle} · {formatPrice(order.amount)}</dd></div>
+        {order.paymentMode === 'bank-live' && <div><dt>Payment method</dt><dd>Bank transfer</dd></div>}
         <div><dt>Report status</dt><dd>{statusFor(order.fulfilment)}</dd></div>
         <div><dt>Placed</dt><dd>{new Date(order.createdAt).toLocaleString('en-GB')}</dd></div>
       </dl>
@@ -233,6 +236,12 @@ function Orders({ onUnauthorized }) {
           </details>}
         </li>)}</ul>
       </details>
+      {order.status === 'pending' && order.paymentMode === 'bank-live' && <button className="button" disabled={!!busy}
+        onClick={() => {
+          if (window.confirm(`Confirm ${formatPrice(order.amount)} has cleared in the bank for ${order.ref}?`)) {
+            update(order.ref, 'confirm-bank-payment');
+          }
+        }}>Confirm bank payment</button>}
       {order.status === 'paid' && order.paymentMode.endsWith('-live') && order.fulfilment !== 'sent'
         && <button className="button" disabled={!!busy} onClick={() => update(order.ref, 'sent')}>Mark report sent</button>}
       {order.notifications.some(notice => notice.error && ['queued', 'needs_review'].includes(notice.state))

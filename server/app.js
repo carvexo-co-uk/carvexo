@@ -90,7 +90,7 @@ export function makeApp({ config, store, wake = () => {}, stripe, paypal, static
   app.post('/api/orders', async (req, res) => {
     const settings = await getSettings(store, config);
     const order = await createOrder(store, req.body, req.get('Authorization'),
-      selectedMode(settings.payment, gateways), settings);
+      selectedMode(settings.payment, gateways), settings, config.bankTransfer);
     wake(order.ref);
     res.json({ order: orderView(order) });
   });

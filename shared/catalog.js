@@ -1,6 +1,7 @@
 import content from './report-content.json' with { type: 'json' };
 
 export const currency = 'gbp';
+export const paymentLabels = { stripe: 'Stripe', paypal: 'PayPal', bank: 'Bank transfer' };
 export const packages = [
   { key: 'basic', ...content.basic, amount: 2000 },
   { key: 'full', ...content.full, amount: 3000 },

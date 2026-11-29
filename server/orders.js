@@ -31,7 +31,7 @@ export function addNotification(order, key) {
   });
 }
 
-export async function createOrder(store, input, authorization, mode, settings) {
+export async function createOrder(store, input, authorization, mode, settings, bankTransfer) {
   const authHash = bearer(authorization);
   const option = settings.packages.find(item => item.key === input?.packageKey && item.enabled);
   const registration = registrationFrom(input?.registration);
@@ -77,6 +77,7 @@ export async function createOrder(store, input, authorization, mode, settings) {
     paymentIntentId: '',
     paymentVersion: 0,
     paymentMode: mode,
+    ...(mode === 'bank-live' ? { bankTransfer } : {}),
     notifications: [],
   };
   addNotification(order, 'pending-owner');
@@ -107,6 +108,7 @@ export function orderView(order) {
     packageTitle: order.packageTitle, amount: order.amount, currency: order.currency,
     status: order.status, fulfilment: order.fulfilment, emailHint: name.slice(0, 2) + '•••@' + domain,
     mode: order.paymentMode,
+    ...(order.paymentMode === 'bank-live' && order.status === 'pending' ? { bankTransfer: order.bankTransfer } : {}),
   };
 }
 
@@ -143,6 +145,17 @@ export async function applyStripeEvent(store, event, config) {
     }
     return setPayment(order, state);
   });
+}
+
+export async function confirmBankPayment(store, ref) {
+  const result = await updateOrder(store, ref, (order) => {
+    if (order.paymentMode !== 'bank-live') throw new RequestError(409, 'This order does not use bank transfer.');
+    if (order.status === 'paid') return null;
+    if (order.status !== 'pending') throw new RequestError(409, 'This order is not awaiting payment.');
+    return setPayment(order, 'paid');
+  });
+  if (!result) throw new RequestError(404, 'Order not found.');
+  return result;
 }
 
 export async function markSent(store, ref) {

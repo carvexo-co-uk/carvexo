@@ -87,10 +87,13 @@ export function gatewayState(config) {
   const stripe = (stripeTest || stripeLive) && config.webhookSecret.startsWith('whsec_');
   const paypal = !!(config.paypal.clientId && config.paypal.secret
     && (config.paypal.webhookId || config.paypal.returnOnly));
+  const { beneficiary, bankName, accountNumber, swiftBic } = config.bankTransfer ?? {};
+  const bank = Boolean(beneficiary && bankName && accountNumber && /^[A-Z]{4}[A-Z]{2}[A-Z0-9]{2}([A-Z0-9]{3})?$/.test(swiftBic));
   return {
     stripe: { configured: stripe, live: stripeLive, ready: stripe && (!stripeLive || config.liveReady) },
     paypal: { configured: paypal, live: config.paypal.environment === 'live',
       ready: paypal && (config.paypal.environment !== 'live' || config.liveReady) },
+    bank: { configured: bank, live: true, ready: bank && config.liveReady },
   };
 }
 
@@ -103,6 +106,12 @@ export function selectedMode(payment, gateways) {
 }
 
 export async function checkGateway(provider, gateways, config, stripe, paypal) {
+  if (provider === 'bank') {
+    if (!gateways.bank.ready) {
+      throw new RequestError(409, 'Configure the receiving bank details and enable live checkout first.');
+    }
+    return { configured: true, environment: 'live' };
+  }
   if (!gateways[provider]?.ready || !config.publicOrigin) {
     throw new RequestError(409, 'Configure this provider, its webhook and the public origin on the server first.');
   }

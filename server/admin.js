@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { rateLimit } from 'express-rate-limit';
 import { adminAuth } from './admin-auth.js';
 import { checkGateway } from './gateways.js';
-import { markSent, RequestError } from './orders.js';
+import { confirmBankPayment, markSent, RequestError } from './orders.js';
 import { getSettings, validateSettings } from './settings.js';
 import { updateOrder } from './store.js';
 
@@ -51,6 +51,11 @@ export function adminRoutes({ config, store, stripe, paypal, gateways, wake }) {
     const offset = typeof page === 'string' && /^\d{1,5}$/.test(page) ? Number(page) * 50 : 0;
     const matches = await store.list(allowedStatuses.includes(status) ? status : '', query, offset);
     res.json({ orders: matches.slice(0, 50).map(adminOrder), hasMore: matches.length > 50 });
+  });
+  routes.post('/orders/:ref/confirm-bank-payment', async (req, res) => {
+    const order = await confirmBankPayment(store, req.params.ref);
+    await wake(order.ref);
+    res.json({ order: adminOrder(order) });
   });
   routes.post('/orders/:ref/sent', async (req, res) => {
     res.json({ order: adminOrder(await markSent(store, req.params.ref)) });

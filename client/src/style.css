@@ -330,6 +330,7 @@ main { min-height: 60vh; }
 }
 .confirmation-icon.is-paid { color: #ace5c3; background: #ace5c31a; border-color: #ace5c34d; }
 .confirmation-details { display: grid; gap: 10px; padding-block: 14px; margin: 22px 0; border-block: 1px solid #40484f; }
+.bank-transfer-instructions { white-space: pre-line; overflow-wrap: anywhere; }
 .support-actions { display: flex; flex-wrap: wrap; gap: 11px; align-items: center; margin: 18px 0 0; }
 
 .text-page { max-width: 780px; min-height: 55vh; }

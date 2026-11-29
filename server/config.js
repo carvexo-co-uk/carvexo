@@ -39,6 +39,13 @@ export function loadConfig(env = process.env) {
     secretKey: env.STRIPE_SECRET_KEY || '',
     publishableKey: env.STRIPE_PUBLISHABLE_KEY || '',
     webhookSecret: env.STRIPE_WEBHOOK_SECRET || '',
+    bankTransfer: {
+      beneficiary: (env.CARVEXO_BANK_BENEFICIARY || '').trim(),
+      bankName: (env.CARVEXO_BANK_NAME || '').trim(),
+      accountNumber: (env.CARVEXO_BANK_ACCOUNT_NUMBER || '').trim(),
+      swiftBic: (env.CARVEXO_BANK_SWIFT_BIC || '').trim().toUpperCase(),
+      instructions: (env.CARVEXO_BANK_INSTRUCTIONS || '').trim(),
+    },
     paypal: {
       environment: env.PAYPAL_ENVIRONMENT === 'live' ? 'live' : 'sandbox',
       clientId: env.PAYPAL_CLIENT_ID || '',
