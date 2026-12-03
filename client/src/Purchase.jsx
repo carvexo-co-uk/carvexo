@@ -117,9 +117,14 @@ function PaymentTerms({ demo }) {
   </p>;
 }
 
-function CheckoutForm({ mode, amount }) {
+function CheckoutForm({ paymentModes, amount }) {
   const navigate = useNavigate();
   const [email, setEmail] = useState('');
+  const [choice, setChoice] = useState('');
+  const { ref, paymentMode } = readSession();
+  const resumingOlderOrder = !!ref && !paymentMode;
+  const mode = paymentMode || (paymentModes.includes(choice) ? choice : paymentModes[0]);
+  const enabled = paymentModes.includes(mode);
   const demo = mode === 'demo';
   const bank = mode === 'bank-live';
   const provider = paymentLabels[mode.split('-')[0]];
@@ -128,12 +133,12 @@ function CheckoutForm({ mode, amount }) {
   const submitting = useRef(false);
   async function submit(event) {
     event.preventDefault();
-    if (submitting.current) return;
+    if (submitting.current || !enabled) return;
     submitting.current = true;
     setBusy(true);
     setError('');
     try {
-      const order = await createPending(email.trim(), amount);
+      const order = await createPending(email.trim(), amount, resumingOlderOrder ? undefined : mode);
       if (['demo', 'bank-live'].includes(order.mode)) return navigate('/confirmation', { replace: true });
       const payment = await beginOnlinePayment();
       if (payment.url) {
@@ -154,21 +159,31 @@ function CheckoutForm({ mode, amount }) {
         <p>{demo ? 'Your order is recorded with payment pending. No payment is collected and no report is dispatched.'
           : 'Use a sandbox payment account or test card.'}</p></div>
     </div>}
-    {bank && <p>Pay by bank transfer. Transfer details and your order reference appear after placing the order.</p>}
     <EmailField email={email} disabled={busy} onChange={(event) => setEmail(event.target.value)} />
+    {paymentModes.length > 1 && !resumingOlderOrder && <fieldset className="checkout-methods" disabled={busy || !!paymentMode}>
+      <legend>Payment method</legend>
+      {paymentModes.map(method => <label key={method}>
+        <input type="radio" name="payment-method" value={method} checked={mode === method}
+          onChange={() => setChoice(method)} />
+        {paymentLabels[method.split('-')[0]]}
+      </label>)}
+    </fieldset>}
+    {bank && !resumingOlderOrder && <p>Use your banking app to transfer the total. You’ll get the bank details and order reference next.</p>}
+    {!enabled && <p className="field-error" role="alert">This order’s payment method is unavailable. Start a new checkout to pay another way.</p>}
     {error && <p className="field-error form-error" role="alert">{error}</p>}
-    <RestartCheckout />
-    <button className="button checkout-pay" disabled={busy}>
-      {busy ? 'Processing…' : bank ? 'Get bank transfer details' : demo ? 'Place order' : 'Proceed to payment'}
+    <RestartCheckout paymentChoices={paymentModes.length > 1 || !enabled} />
+    <button className="button checkout-pay" disabled={busy || !enabled}>
+      {busy ? 'Processing…' : resumingOlderOrder ? 'Continue order' : bank ? 'Get bank transfer details' : demo ? 'Place order'
+        : provider === 'PayPal' ? 'Continue to PayPal' : 'Proceed to payment'}
     </button>
     <PaymentTerms demo={demo} />
   </form>;
 }
 
-export function RestartCheckout() {
+export function RestartCheckout({ paymentChoices = false }) {
   const { packageKey, ref } = readSession();
   if (!ref) return null;
-  return <p className="subtle">To use another email address, <Link to="/pricing"
+  return <p className="subtle">To {paymentChoices ? 'change your email or payment method' : 'use another email address'}, <Link to="/pricing"
     onClick={() => newAttempt(packageKey)}>start a new checkout</Link>.</p>;
 }
 
@@ -194,7 +209,7 @@ export function Checkout() {
         {configError ? <div role="alert"><p>{configError}</p><button className="button" onClick={refresh}>Retry checkout</button></div>
           : !config ? <p role="status">Loading checkout…</p>
             : config.mode === 'closed' ? <p role="status">Checkout is temporarily closed.</p>
-              : <CheckoutForm mode={config.mode} amount={packageOption.amount} />}
+              : <CheckoutForm paymentModes={config.paymentModes ?? [config.mode]} amount={packageOption.amount} />}
       </div>
       <OrderSummary option={packageOption} registration={registration.display} turnaround={config?.turnaround} />
     </div>

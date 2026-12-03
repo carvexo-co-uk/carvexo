@@ -5,7 +5,7 @@ import helmet from 'helmet';
 import { rateLimit } from 'express-rate-limit';
 import Stripe from 'stripe';
 import { adminRoutes } from './admin.js';
-import { applyPayPalEvent, applyStripeSession, gatewayState, makePayPal, reconcilePayPal, selectedMode, startGatewayPayment } from './gateways.js';
+import { applyPayPalEvent, applyStripeSession, checkoutModes, gatewayState, makePayPal, reconcilePayPal, startGatewayPayment } from './gateways.js';
 import { drainNotifications } from './mail.js';
 import { availablePackages, getSettings } from './settings.js';
 import { updateOrder } from './store.js';
@@ -81,24 +81,25 @@ export function makeApp({ config, store, wake = () => {}, stripe, paypal, static
   });
   app.get('/api/catalog', async (_req, res) => {
     const settings = await getSettings(store, config);
+    const paymentModes = checkoutModes(settings.payment, gateways);
     res.json({
-      packages: availablePackages(settings), mode: selectedMode(settings.payment, gateways),
+      packages: availablePackages(settings), mode: paymentModes[0] ?? 'closed', paymentModes,
       tawkWidget: config.tawkWidget, content: settings.content,
       turnaround: settings.content.turnaround,
     });
   });
   app.post('/api/orders', async (req, res) => {
     const settings = await getSettings(store, config);
-    const order = await createOrder(store, req.body, req.get('Authorization'),
-      selectedMode(settings.payment, gateways), settings, config.bankTransfer);
+    const paymentModes = checkoutModes(settings.payment, gateways);
+    const order = await createOrder(store, req.body, req.get('Authorization'), paymentModes, settings, config.bankTransfer);
     wake(order.ref);
     res.json({ order: orderView(order) });
   });
   app.post('/api/orders/:ref/payment', async (req, res) => {
     const order = await authorisedOrder(store, req.params.ref, req.get('Authorization'));
     const settings = await getSettings(store, config);
-    const mode = selectedMode(settings.payment, gateways);
-    if (!/^(stripe|paypal)-(test|live)$/.test(mode) || order.paymentMode !== mode) {
+    const paymentModes = checkoutModes(settings.payment, gateways);
+    if (!/^(stripe|paypal)-(test|live)$/.test(order.paymentMode) || !paymentModes.includes(order.paymentMode)) {
       throw new RequestError(409, 'Start a new checkout for the current payment method.');
     }
     if (order.paymentIntentId && !order.gatewayOrderId) {

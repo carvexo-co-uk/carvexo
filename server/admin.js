@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { rateLimit } from 'express-rate-limit';
 import { adminAuth } from './admin-auth.js';
-import { checkGateway } from './gateways.js';
+import { checkGateway, paymentProviders } from './gateways.js';
 import { confirmBankPayment, markSent, RequestError } from './orders.js';
 import { getSettings, validateSettings } from './settings.js';
 import { updateOrder } from './store.js';
@@ -34,8 +34,16 @@ export function adminRoutes({ config, store, stripe, paypal, gateways, wake }) {
   routes.put('/settings', async (req, res) => {
     const next = validateSettings(req.body);
     const previous = await getSettings(store, config);
-    if (next.payment.provider && next.payment.provider !== previous.payment.provider) {
-      await checkGateway(next.payment.provider, gateways, config, stripe, paypal);
+    if (next.payment.provider !== previous.payment.provider) {
+      if (next.payment.provider === 'paypal-bank' && !gateways.paypal.live) {
+        throw new RequestError(409, 'Configure live PayPal before enabling both payment methods.');
+      }
+      const activeProviders = paymentProviders(previous.payment.provider);
+      for (const provider of paymentProviders(next.payment.provider)) {
+        if (!activeProviders.includes(provider) || !gateways[provider].ready) {
+          await checkGateway(provider, gateways, config, stripe, paypal);
+        }
+      }
     }
     if (!await store.saveSettings(next, req.body.revision)) {
       throw new RequestError(409, 'Settings changed in another session. Reload before saving.');

@@ -283,6 +283,15 @@ main { min-height: 60vh; }
   border-radius: 9px; padding: clamp(19px, 3vw, 32px);
 }
 .payment-form { display: grid; gap: 21px; }
+.checkout-methods { display: grid; gap: 8px; padding: 0; margin: 0; border: 0; min-width: 0; }
+.checkout-methods legend { padding: 0; margin-bottom: 8px; font-weight: 760; }
+.checkout-methods label {
+  display: flex; align-items: center; gap: 10px; min-height: 48px;
+  padding: 8px 12px; border: 1px solid #535c64; border-radius: 5px; cursor: pointer;
+}
+.checkout-methods label:has(input:checked) { border-color: var(--copper); }
+.checkout-methods input { accent-color: var(--copper); }
+.checkout-methods:disabled label { cursor: default; }
 .test-notice {
   display: flex; align-items: flex-start; gap: 10px; padding: 12px 13px;
   border: 1px solid #7c584e; background: #2d231f; border-radius: 5px; font-size: .88rem; color: #f1d3c8;

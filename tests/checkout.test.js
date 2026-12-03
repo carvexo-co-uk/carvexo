@@ -9,7 +9,7 @@ import Stripe from 'stripe';
 import { registrationFrom } from '../shared/catalog.js';
 import { makeApp } from '../server/app.js';
 import { loadConfig } from '../server/config.js';
-import { gatewayState, makePayPal } from '../server/gateways.js';
+import { checkoutModes, gatewayState, makePayPal } from '../server/gateways.js';
 import { drainNotifications } from '../server/mail.js';
 import { hashPassword } from '../server/admin-auth.js';
 import { openOrders } from '../server/store.js';
@@ -232,6 +232,67 @@ test('bank transfer shows saved instructions and an admin can confirm payment on
   assert.equal(paid.order.status, 'paid');
   assert.equal(paid.order.bankTransfer, undefined);
   assert.equal((await admin(orderPath + '/sent', { method: 'POST' })).order.fulfilment, 'sent');
+});
+
+test('live checkout offers PayPal and bank transfer and locks each order to its chosen method', async context => {
+  const origin = 'https://carvexo.example.test';
+  const paypalUrl = 'https://www.paypal.com/checkoutnow?token=PAYPALFIXTURE';
+  const paypal = {
+    async webhook() { return { url: origin + '/api/webhooks/paypal', event_types: [{ name: '*' }] }; },
+    async create() { return { id: 'PAYPALFIXTURE', links: [{ rel: 'approve', href: paypalUrl }] }; },
+  };
+  const { admin, request, store } = await owner(context, {
+    CARVEXO_PRODUCTION_APPROVED: 'true', CARVEXO_PUBLIC_ORIGIN: origin,
+    MONGODB_URI: 'mongodb://unused/carvexo', CARVEXO_MAIL_MODE: 'resend',
+    RESEND_API_KEY: 'fixture', CARVEXO_MAIL_FROM: 'owner@example.test',
+    CARVEXO_BANK_BENEFICIARY: 'Fixture Beneficiary', CARVEXO_BANK_NAME: 'Fixture Bank',
+    CARVEXO_BANK_ACCOUNT_NUMBER: '0012345678', CARVEXO_BANK_SWIFT_BIC: 'TESTMYKL',
+    PAYPAL_ENVIRONMENT: 'live', PAYPAL_CLIENT_ID: 'fixture', PAYPAL_CLIENT_SECRET: 'fixture', PAYPAL_WEBHOOK_ID: 'fixture',
+  }, undefined, paypal, config => ({ ...config, mongoUri: '', emailMode: 'capture' }));
+
+  const { settings } = await admin('/settings');
+  settings.payment.provider = 'bank';
+  const enabled = await admin('/settings', { method: 'PUT', input: settings });
+  assert.equal(enabled.status, 200);
+  assert.deepEqual((await request('/catalog')).paymentModes, ['bank-live']);
+  const save = { ...enabled.settings, payment: { ...enabled.settings.payment, provider: 'paypal-bank' } };
+  assert.equal((await admin('/settings', { method: 'PUT', input: save })).status, 200);
+  assert.deepEqual((await request('/catalog')).paymentModes, ['paypal-live', 'bank-live']);
+
+  function place(customer, paymentMode) {
+    return request('/orders', { method: 'POST', credentials: customer.credentials, input: { ...customer.input, paymentMode } });
+  }
+  function start(customer, order) {
+    return request('/orders/' + order.ref + '/payment', { method: 'POST', credentials: customer.credentials });
+  }
+  assert.equal((await place(buyer(), 'paypal-test')).status, 409);
+  const transferBuyer = buyer();
+  const { order: transferOrder } = await place(transferBuyer, 'bank-live');
+  assert.equal(transferOrder.bankTransfer.bankName, 'Fixture Bank');
+  assert.equal((await start(transferBuyer, transferOrder)).status, 409);
+  assert.equal((await place(transferBuyer, 'paypal-live')).status, 409);
+  assert.equal((await place(transferBuyer, 'bank-live')).order.ref, transferOrder.ref);
+
+  const paypalBuyer = buyer();
+  const { order: paypalOrder } = await place(paypalBuyer, 'paypal-live');
+  assert.equal(paypalOrder.mode, 'paypal-live');
+  assert.equal(paypalOrder.bankTransfer, undefined);
+  assert.equal((await start(paypalBuyer, paypalOrder)).url, paypalUrl);
+
+  const concurrentBuyer = buyer();
+  const competing = await Promise.all([place(concurrentBuyer, 'bank-live'), place(concurrentBuyer, 'paypal-live')]);
+  assert.deepEqual(competing.map(result => result.status).sort(), [200, 409]);
+  const [placed] = competing.filter(result => result.status === 200);
+  assert.equal((await store.findAttempt(concurrentBuyer.input.attemptId)).paymentMode, placed.order.mode);
+});
+
+test('combined checkout requires both live methods and does not fall back to a single payment method', () => {
+  const payment = { provider: 'paypal-bank', demoEnabled: true };
+  const ready = { ready: true, live: true };
+  assert.deepEqual(checkoutModes(payment, { paypal: ready, bank: ready }), ['paypal-live', 'bank-live']);
+  assert.deepEqual(checkoutModes(payment, { paypal: { ...ready, live: false }, bank: ready }), []);
+  assert.deepEqual(checkoutModes(payment, { paypal: { ...ready, ready: false }, bank: ready }), []);
+  assert.deepEqual(checkoutModes(payment, { paypal: ready, bank: { ...ready, ready: false } }), []);
 });
 
 test('admin edits publish, order snapshots survive edits, and parallel saves detect conflicts', async context => {

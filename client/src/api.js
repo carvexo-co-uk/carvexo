@@ -30,7 +30,8 @@ export function newAttempt(packageKey) {
   const text = randomHex(16);
   const attemptId = text.slice(0, 8) + '-' + text.slice(8, 12) + '-4'
     + text.slice(13, 16) + '-a' + text.slice(17, 20) + '-' + text.slice(20);
-  return saveSession({ packageKey, attemptId, accessToken: randomHex(32), ref: '', previewOrder: null, returningFromPayment: false, complete: false });
+  return saveSession({ packageKey, attemptId, accessToken: randomHex(32), ref: '', paymentMode: '', previewOrder: null,
+    returningFromPayment: false, complete: false });
 }
 
 export function choosePackage(packageKey) {
@@ -42,7 +43,8 @@ export function choosePackage(packageKey) {
 export function saveRegistration(registration) {
   const old = readSession();
   const changes = old.registration !== registration ? {
-    packageKey: '', attemptId: '', accessToken: '', ref: '', previewOrder: null, returningFromPayment: false, complete: false,
+    packageKey: '', attemptId: '', accessToken: '', ref: '', paymentMode: '', previewOrder: null,
+    returningFromPayment: false, complete: false,
   } : {};
   saveSession({ ...changes, registration });
 }
@@ -72,7 +74,7 @@ export async function catalog() {
   return request('/catalog');
 }
 
-export async function createPending(email, expectedAmount) {
+export async function createPending(email, expectedAmount, paymentMode) {
   const session = readSession();
   if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
     throw new Error('Enter a valid email address.');
@@ -93,10 +95,10 @@ export async function createPending(email, expectedAmount) {
   } else {
     ({ order } = await request('/orders', 'POST', {
       registration: session.registration, packageKey: session.packageKey,
-      email, attemptId: session.attemptId, expectedAmount,
+      email, attemptId: session.attemptId, expectedAmount, paymentMode,
     }, session.accessToken));
   }
-  saveSession({ ref: order.ref });
+  saveSession({ ref: order.ref, paymentMode: order.mode });
   return order;
 }
 

@@ -97,12 +97,17 @@ export function gatewayState(config) {
   };
 }
 
-export function selectedMode(payment, gateways) {
-  if (payment.provider) {
-    const gateway = gateways[payment.provider];
-    return gateway.ready ? payment.provider + (gateway.live ? '-live' : '-test') : 'closed';
-  }
-  return payment.demoEnabled ? 'demo' : 'closed';
+export function paymentProviders(provider) {
+  if (provider === 'paypal-bank') return ['paypal', 'bank'];
+  return provider ? [provider] : [];
+}
+
+export function checkoutModes(payment, gateways) {
+  if (!payment.provider) return payment.demoEnabled ? ['demo'] : [];
+  const providers = paymentProviders(payment.provider);
+  const combined = payment.provider === 'paypal-bank';
+  if (providers.some(provider => !gateways[provider]?.ready || (combined && !gateways[provider].live))) return [];
+  return providers.map(provider => provider + (gateways[provider].live ? '-live' : '-test'));
 }
 
 export async function checkGateway(provider, gateways, config, stripe, paypal) {

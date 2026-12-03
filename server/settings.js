@@ -76,7 +76,7 @@ export function validateSettings(input) {
   if (content.supportEmail && (content.supportEmail.length > 254 || !emailPattern.test(content.supportEmail))) throw formatError('support email');
   if (content.phone && !/^\+?[0-9 ()-]{5,30}$/.test(content.phone)) throw formatError('phone');
   const { provider, demoEnabled } = input.payment;
-  if (!['', 'stripe', 'paypal', 'bank'].includes(provider) || typeof demoEnabled !== 'boolean') throw formatError('payment method');
+  if (!['', 'stripe', 'paypal', 'bank', 'paypal-bank'].includes(provider) || typeof demoEnabled !== 'boolean') throw formatError('payment method');
   return { revision: input.revision + 1, packages, content, notifications, payment: { provider, demoEnabled } };
 }
 

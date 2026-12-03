@@ -31,7 +31,16 @@ export function addNotification(order, key) {
   });
 }
 
-export async function createOrder(store, input, authorization, mode, settings, bankTransfer) {
+function checkOrderDetails(order, authHash, registration, input, email) {
+  if (!hasAccess(order, authHash)) throw new RequestError(404, 'Order not found.');
+  if (order.registrationKey !== registration.key || order.packageKey !== input.packageKey || order.email !== email
+    || (input.paymentMode !== undefined && order.paymentMode !== input.paymentMode)) {
+    throw new RequestError(409, 'This order already has different details. Start a new checkout to change them.');
+  }
+  return order;
+}
+
+export async function createOrder(store, input, authorization, paymentModes, settings, bankTransfer) {
   const authHash = bearer(authorization);
   const option = settings.packages.find(item => item.key === input?.packageKey && item.enabled);
   const registration = registrationFrom(input?.registration);
@@ -41,14 +50,12 @@ export async function createOrder(store, input, authorization, mode, settings, b
     throw new RequestError(400, 'The checkout session is invalid. Please start again.');
   }
   const existing = await store.findAttempt(input?.attemptId);
-  if (existing) {
-    if (!hasAccess(existing, authHash)) throw new RequestError(404, 'Order not found.');
-    if (existing.registrationKey !== registration.key || existing.packageKey !== input.packageKey || existing.email !== email) {
-      throw new RequestError(409, 'This order already has different details. Start a new checkout to change them.');
-    }
-    return existing;
+  if (existing) return checkOrderDetails(existing, authHash, registration, input, email);
+  if (paymentModes.length === 0) throw new RequestError(503, 'Checkout is temporarily closed.');
+  const mode = input.paymentMode === undefined ? paymentModes[0] : input.paymentMode;
+  if (!paymentModes.includes(mode)) {
+    throw new RequestError(409, 'That payment method is unavailable. Refresh checkout and choose an available method.');
   }
-  if (mode === 'closed') throw new RequestError(503, 'Checkout is temporarily closed.');
   if (!option) throw new RequestError(400, 'Choose an available report package.');
   if (input.expectedAmount !== undefined && input.expectedAmount !== option.amount) {
     throw new RequestError(409, 'The price has changed. Refresh the page before placing your order.');
@@ -86,12 +93,7 @@ export async function createOrder(store, input, authorization, mode, settings, b
     addNotification(order, 'demo-customer');
   }
   const saved = await store.insert(order);
-  if (!hasAccess(saved, authHash)) throw new RequestError(404, 'Order not found.');
-  if (saved.registrationKey !== registration.key || saved.packageKey !== option.key
-      || saved.email !== email) {
-    throw new RequestError(409, 'This order already has different details. Start a new checkout to change them.');
-  }
-  return saved;
+  return checkOrderDetails(saved, authHash, registration, input, email);
 }
 
 export async function authorisedOrder(store, ref, authorization) {

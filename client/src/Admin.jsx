@@ -132,6 +132,7 @@ function SeoFields({ settings, change }) {
 
 function PaymentFields({ settings, gateways, mailMode, change }) {
   const [checks, setChecks] = useState({});
+  const combinedReady = gateways.paypal.ready && gateways.paypal.live && gateways.bank.ready;
   async function check(provider) {
     setChecks(previous => ({ ...previous, [provider]: { busy: true, text: '' } }));
     try {
@@ -148,13 +149,19 @@ function PaymentFields({ settings, gateways, mailMode, change }) {
       <legend>Checkout methods</legend>
       <label className="admin-checkbox"><input type="checkbox" checked={settings.payment.demoEnabled}
         onChange={event => change(['payment', 'demoEnabled'], event.target.checked)} /> Enable Cash on Delivery demo when online checkout is off</label>
-      <label className="admin-field"><span>Payment method</span>
+      <label className="admin-field"><span>Payment methods</span>
         <select value={settings.payment.provider} onChange={event => change(['payment', 'provider'], event.target.value)}>
           <option value="">Online payments off</option>
           {Object.entries(gateways).map(([provider, state]) => <option key={provider} value={provider}
             disabled={!state.ready}>{paymentLabels[provider]}</option>)}
+          <option value="paypal-bank" disabled={!combinedReady}>
+            PayPal + Bank transfer
+          </option>
         </select>
       </label>
+      {settings.payment.provider === 'paypal-bank' && !combinedReady && <p role="status">
+        Checkout is paused until live PayPal and bank transfer are both configured.
+      </p>}
       <p>Email transport: {mailMode === 'capture' ? 'Demo capture' : 'Resend'}</p>
     </fieldset>
     <div className="admin-grid">{Object.entries(gateways).map(([provider, state]) => <fieldset className="admin-section" key={provider}>
