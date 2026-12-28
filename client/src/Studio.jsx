@@ -3,6 +3,7 @@ import * as THREE from 'three';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { audio } from './audio.js';
+import { createEffects, createPost, createSkyEnvironment, createSurfaceMaps, createWheelBlur, dressMaterials } from './studioLook.js';
 import { applyTrackingPose, createStudioFraming, placeTrackingCamera } from './studioFraming.js';
 import { drivePose } from './studioDrive.js';
 import { partSpread, separation, showcasePose } from './studioShowcase.js';
@@ -10,35 +11,6 @@ import { partSpread, separation, showcasePose } from './studioShowcase.js';
 const lerp = THREE.MathUtils.lerp;
 const rad = THREE.MathUtils.degToRad;
 const modelUrl = '/scene/bmw-m4.glb';
-
-function reflectionMap(renderer) {
-  const scene = new THREE.Scene();
-  scene.background = new THREE.Color('#313845');
-  const panels = [
-    [[-4.5, 5.2, 2.8], [5.8, 2.1], '#d7e9ff', 4.1],
-    [[-.3, 4.5, -.8], [5.4, 1.09], '#ffe2d0', 4.5],
-    [[3.6, 2.75, -3.3], [4.7, 1.92], '#ff8d61', 5.0],
-    [[1.0, 1.2, 5.8], [4.2, 1.3], '#a4b4ce', 1.45],
-    [[-5.1, 1.48, -.9], [2.7, 1.45], '#9eb7db', 2.0],
-  ];
-  for (const [position, size, colour, strength] of panels) {
-    const mesh = new THREE.Mesh(new THREE.PlaneGeometry(...size), new THREE.MeshBasicMaterial({
-      color: new THREE.Color(colour).multiplyScalar(strength),
-      side: THREE.DoubleSide,
-    }));
-    mesh.position.set(...position);
-    mesh.lookAt(0, .70, 0);
-    scene.add(mesh);
-  }
-  const generator = new THREE.PMREMGenerator(renderer);
-  const map = generator.fromScene(scene, .062, .1, 50);
-  for (const mesh of scene.children) {
-    mesh.geometry.dispose();
-    mesh.material.dispose();
-  }
-  generator.dispose();
-  return map;
-}
 
 function floorLayer() {
   const material = new THREE.ShaderMaterial({
@@ -67,7 +39,13 @@ function floorLayer() {
         float beams = exp(-28.0 * pow(floorUv.x - .27, 2.0) - 111.0 * pow(floorUv.y - .48, 2.0)) * lamp;
         vec3 colour = vec3(.13,.15,.177) + copper * vec3(.062,.034,.021) + beams * vec3(.055,.074,.106);
         colour += vec3(.48,.33,.18)*lines*dashes*drive;
-        gl_FragColor = vec4(colour, min(.62, surface*.62 + beams*.1));
+        // Road texture smeared along the direction of travel: motion blur on the ground.
+        float lane = floor(floorUv.y * 420.0);
+        float streak = fract(sin(lane * 91.17) * 43758.5453);
+        float smear = smoothstep(.55, 1.0, fract(floorUv.x * (3.0 + streak * 4.0) + distance * (20.0 + streak * 8.0) + streak));
+        colour += vec3(.16,.18,.22) * smear * step(.72, streak) * drive;
+        // The scene is now rendered in linear light and graded afterwards.
+        gl_FragColor = vec4(pow(colour, vec3(2.2)) * 1.5, min(.55, surface*.55 + beams*.1));
       }
     `,
   });
@@ -91,7 +69,7 @@ function groundShadow() {
   context.fillRect(0, 0, 96, 96);
   const texture = new THREE.CanvasTexture(canvas);
   const material = new THREE.MeshBasicMaterial({
-    map: texture, transparent: true, opacity: .86, depthWrite: false,
+    map: texture, transparent: true, opacity: .55, depthWrite: false,
   });
   const shadow = new THREE.Mesh(new THREE.PlaneGeometry(5.76, 3.68), material);
   shadow.rotation.x = -Math.PI / 2;
@@ -168,13 +146,15 @@ export default function Studio({ motion, inspectionChapter, orbit, onReady }) {
     renderer.setClearColor(0x000000, 0);
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.AgXToneMapping;
-    renderer.toneMappingExposure = 1.04;
+    renderer.toneMappingExposure = 1.08;
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.VSMShadowMap;
     const canvas = renderer.domElement;
     container.appendChild(canvas);
     const scene = new THREE.Scene();
-    const env = reflectionMap(renderer);
+    const env = createSkyEnvironment(renderer);
     scene.environment = env.texture;
-    const hemi = new THREE.HemisphereLight(0xbdcafa, 0x30271f, 1.25);
+    const hemi = new THREE.HemisphereLight(0xbdcafa, 0x30271f, .55);
     scene.add(hemi);
     const rim = new THREE.DirectionalLight(0xff9e77, 2.9);
     rim.position.set(2.5, 3.4, -4.0);
@@ -186,6 +166,17 @@ export default function Studio({ motion, inspectionChapter, orbit, onReady }) {
     const shadow = groundShadow();
     scene.add(floor, shadow);
     const camera = new THREE.PerspectiveCamera(28, 1, .15, 80);
+    const maps = createSurfaceMaps();
+    const forced = new URLSearchParams(window.location.search).get('quality');
+    const effects = createEffects(maps, container.clientWidth <= 820 || forced === 'low');
+    effects.floorExtras.push(floor, shadow);
+    scene.add(effects.rig);
+    let wheelBlur;
+    const post = createPost(renderer, scene, camera, () => [...effects.notSolid(), ...(wheelBlur?.ghosts ?? [])]);
+    let economy = forced === 'low';
+    let lastFrame = 0;
+    let frameCost = 16;
+    let measured = 0;
     let angle = 0;
     let mobile = false;
     let rendered = false;
@@ -202,8 +193,10 @@ export default function Studio({ motion, inspectionChapter, orbit, onReady }) {
       const width = Math.max(1, container.clientWidth);
       const height = Math.max(1, container.clientHeight);
       const cap = width < 670 ? 1.25 : 1.55;
-      renderer.setPixelRatio(Math.min(devicePixelRatio || 1, cap));
+      const pixelRatio = economy ? 1 : Math.min(devicePixelRatio || 1, cap);
+      renderer.setPixelRatio(pixelRatio);
       renderer.setSize(width, height, false);
+      post.setSize(width, height, pixelRatio);
       mobile = width <= 820;
       camera.aspect = width / height;
       camera.fov = THREE.MathUtils.radToDeg(2 * Math.atan(Math.tan(rad(36.8) / 2) / Math.min(camera.aspect, 1.86)));
@@ -234,18 +227,26 @@ export default function Studio({ motion, inspectionChapter, orbit, onReady }) {
       }
     }
 
-    new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).load(modelUrl, ({ scene: asset }) => {
+    const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
+    loader.register((parser) => {
+      // Embedded GLB images use blob URLs, which our CSP permits for images.
+      parser.textureLoader = new THREE.TextureLoader(loader.manager).setCrossOrigin(loader.crossOrigin);
+      return { name: 'CarvexoEmbeddedImages' };
+    });
+    loader.load(modelUrl, ({ scene: asset }) => {
       if (disposed) { disposeModel(asset); return; }
       model = asset;
       scene.add(model);
+      dressMaterials(asset, maps);
       parts = indexModel(asset);
       frameModel = createStudioFraming(asset);
+      wheelBlur = createWheelBlur(asset.getObjectByName('Vehicle'));
       frame = requestAnimationFrame(render);
     }, undefined, () => {
       if (!disposed) onReady(false);
     });
 
-    function render() {
+    function render(now = 0) {
       if (disposed) return;
       frame = requestAnimationFrame(render);
       const current = motion.current;
@@ -261,9 +262,22 @@ export default function Studio({ motion, inspectionChapter, orbit, onReady }) {
       const distance = drive?.distance ?? 0;
       const speed = current.chapter === 3 ? drive?.speed ?? 0 : 0;
       const chapterChanged = current.chapter !== lastChapter;
-      if (!chapterChanged && lastPosition === current.position && !redraw && lastInspection === inspectingChapter && lastDrive === drive
-        && Math.abs(orbitAngle - angle) < .001) return;
+      const still = !chapterChanged && lastPosition === current.position && !redraw
+        && lastInspection === inspectingChapter && lastDrive === drive && Math.abs(orbitAngle - angle) < .001;
+      // Dust and light haze keep moving, at half rate while nothing else changes.
+      if (still && now - lastFrame < 31) return;
       redraw = false;
+      const gap = now - lastFrame;
+      lastFrame = now;
+      // Slow devices drop ambient occlusion and render at 1x (override with ?quality=high).
+      if (!economy && forced !== 'high' && gap > 0 && gap < 250) {
+        frameCost = lerp(frameCost, gap, .05);
+        if (++measured > 90 && frameCost > 48) {
+          economy = true;
+          size();
+          redraw = true;
+        }
+      }
 
       const pose = drivePose(distance, mobile);
       const position = current.position - current.chapter;
@@ -307,7 +321,19 @@ export default function Studio({ motion, inspectionChapter, orbit, onReady }) {
       floor.material.uniforms.distance.value = (distance * .52 % 1) / 20;
       shadow.position.x = model.position.x;
       shadow.scale.setScalar(1 + show.split * .20);
-      renderer.render(scene, camera);
+      wheelBlur.update(speed);
+      effects.update({
+        time: now / 1000,
+        x: model.position.x,
+        distance,
+        speed,
+        pixelRatio: renderer.getPixelRatio(),
+        beam: current.chapter === 3 ? .5 + .5 * speed : .4,
+        open: show.split,
+      });
+      post.occlusion.enabled = !economy && !mobile;
+      post.occlusion.blendIntensity = 1 - inspection;
+      post.render(now / 1000);
       lastChapter = current.chapter;
       lastPosition = current.position;
       lastInspection = inspectingChapter;
@@ -344,6 +370,9 @@ export default function Studio({ motion, inspectionChapter, orbit, onReady }) {
       shadow.material.map.dispose();
       shadow.material.dispose();
       env.dispose();
+      effects.dispose();
+      post.dispose();
+      for (const texture of Object.values(maps)) texture.dispose();
       renderer.dispose();
       canvas.remove();
       audio.update(0, false);
